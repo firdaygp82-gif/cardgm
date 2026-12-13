@@ -127,6 +127,11 @@
     table.score tfoot .rnd { background: #d1fae5; }
     .score-legend { font-size: 12px; color: var(--muted); margin: 8px 0 0; }
 
+    .match-head .del-btn {
+      margin-left: auto; min-height: 36px; padding: 6px 12px; font-size: 14px;
+      background: var(--danger); color: #fff; border: none; border-radius: 8px; cursor: pointer; font-weight: 600;
+    }
+
     .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin: 12px 0; }
     .stat-box { background: #f8fafc; border: 1px solid var(--border); border-radius: 10px; padding: 12px 8px; text-align: center; }
     .stat-box .num { font-size: 24px; font-weight: 800; color: var(--primary); }
@@ -308,6 +313,11 @@
     // PASTE YOUR GOOGLE APPS SCRIPT WEB APP URL BELOW
     const GOOGLE_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxiYTgICM8Keg86bKEzWruRaNvRZEcPFoRpQCU09eu-YTRlOE7E19jiIqKB9tgGVcL5EA/exec";
 
+    // Set to true ONLY after you add the delete handler to your Apps Script (see instructions).
+    // true = "Delete" also removes the match from Google Sheets (needs the updated Code.gs deployed).
+    // false = "Delete" removes a match from this device only.
+    const SHEET_DELETE_ENABLED = true;
+
     const ELIMINATION_LIMIT = 320;
     const MIN_ROUND_POINTS = 2;
     const MAX_ROUND_POINTS = 80;
@@ -324,7 +334,7 @@
 
     /* ==================== LOCAL STORE (works with no connection) ==================== */
     // Everything is written to this device FIRST. Google Sheets is a background sync.
-    const LS = { live: "s320.live.v1", outbox: "s320.outbox.v1", archive: "s320.archive.v1" };
+    const LS = { live: "s320.live.v1", outbox: "s320.outbox.v1", archive: "s320.archive.v1", deleted: "s320.deleted.v1" };
 
     const storage = (() => {
       try {
@@ -400,7 +410,8 @@
     // Union of both lists (later list wins on duplicates). Never drops local rows.
     function mergeRows(base, incoming) {
       const map = new Map();
-      [...base, ...incoming].forEach(r => { if (r) map.set(rowKey(r), r); });
+      const dead = new Set(storeGet(LS.deleted, []));   // matches the user deleted: never bring them back
+      [...base, ...incoming].forEach(r => { if (r && !dead.has(r.gameId)) map.set(rowKey(r), r); });
       return Array.from(map.values()).sort((a, b) => {
         const ga = String(a.gameId || ""), gb = String(b.gameId || "");
         if (ga !== gb) return ga < gb ? -1 : 1;
@@ -675,7 +686,7 @@
     function updateLocalStatus() {
       const pending = storeGet(LS.outbox, []).length;
       let txt = `💾 On this device: ${cachedSheetRows.length} round record(s)`;
-      if (pending) txt += ` · ${pending} round(s) waiting to sync`;
+      if (pending) txt += ` · ${pending} change(s) waiting to sync`;
       if (navigator.onLine === false) txt += " · Offline";
       if (storage.volatile) txt += " · ⚠ storage blocked (data lost when app closes)";
       document.getElementById("localStatus").textContent = txt;
@@ -701,7 +712,7 @@
         return;
       }
       if (navigator.onLine === false) {
-        setSync(`Google Sheet: Offline — ${outbox.length} round(s) saved on this device`);
+        setSync(`Google Sheet: Offline — ${outbox.length} change(s) saved on this device`);
         updateLocalStatus();
         if (manual) showAlert("You're offline. Your rounds are safe on this device and will sync automatically.");
         return;
@@ -712,13 +723,16 @@
       try {
         while (outbox.length) {
           const entry = outbox[0];
-          setSync(`Google Sheet: Syncing Round ${entry.round}...`);
+          const isDelete = entry.type === "delete";
+          setSync(isDelete ? "Google Sheet: Deleting match from sheet..." : `Google Sheet: Syncing Round ${entry.round}...`);
           try {
             await fetchWithTimeout(GOOGLE_SCRIPT_URL, {
               method: "POST",
               mode: "no-cors",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ gameId: entry.gameId, records: entry.records })
+              body: JSON.stringify(isDelete
+                ? { action: "delete", gameId: entry.gameId }
+                : { gameId: entry.gameId, records: entry.records })
             });
           } catch (err) {
             failed = true;
@@ -733,7 +747,7 @@
       }
 
       if (failed) {
-        setSync(`Google Sheet: No connection — ${outbox.length} round(s) saved on this device, will retry`);
+        setSync(`Google Sheet: No connection — ${outbox.length} change(s) saved on this device, will retry`);
         if (manual) showAlert("Still can't reach Google Sheets. Your rounds are safe on this device and will sync automatically.");
       } else {
         setSync(`Google Sheet: All rounds saved (${getFormattedDateTime()})`);
@@ -835,6 +849,52 @@
       });
     }
 
+    function refreshArchiveKeepingFilters() {
+      const dateSel = document.getElementById("filterDateSelect");
+      const gameSel = document.getElementById("filterGameSelect");
+      const playerSel = document.getElementById("filterPlayerSelect");
+      const keep = { d: dateSel.value, g: gameSel.value, p: playerSel.value };
+      populateArchiveDropdowns();
+      const has = (sel, v) => [...sel.options].some(o => o.value === v);
+      if (keep.d && has(dateSel, keep.d)) dateSel.value = keep.d;
+      updateGameDropdownByDate(dateSel.value);
+      if (keep.g && has(gameSel, keep.g)) gameSel.value = keep.g;
+      if (keep.p && has(playerSel, keep.p)) playerSel.value = keep.p;
+      renderArchiveResults();
+    }
+
+    async function deleteGame(gameId) {
+      clearAlert();
+      if (gameId === currentGameId) {
+        showAlert("This match is still the current one on the Live tab. Start a New Game first, then you can delete it from the archive.");
+        return;
+      }
+      const msg = SHEET_DELETE_ENABLED
+        ? `Permanently delete ${gameId}?\n\nIt will be removed from this device and from Google Sheets. This cannot be undone.`
+        : `Delete ${gameId} from this device?\n\nThis removes the whole match from History here. A copy stays in your Google Sheet. This cannot be undone.`;
+      if (!(await askConfirm(msg))) return;
+
+      // 1) remember the deletion so a sheet sync can never bring it back
+      const dead = storeGet(LS.deleted, []);
+      if (!dead.includes(gameId)) dead.push(gameId);
+      storeSet(LS.deleted, dead);
+
+      // 2) remove from the local archive
+      cachedSheetRows = cachedSheetRows.filter(r => r.gameId !== gameId);
+      storeSet(LS.archive, cachedSheetRows);
+
+      // 3) drop its unsent rounds; optionally queue a delete for the sheet
+      let outbox = storeGet(LS.outbox, []).filter(e => e.gameId !== gameId);
+      if (SHEET_DELETE_ENABLED && sheetConfigured()) {
+        outbox.push({ id: `${gameId}#delete`, type: "delete", gameId, queuedAt: Date.now() });
+      }
+      storeSet(LS.outbox, outbox);
+
+      refreshArchiveKeepingFilters();
+      updateLocalStatus();
+      flushOutbox();
+    }
+
     function clearArchiveFilters() {
       document.getElementById("filterDateSelect").value = "";
       document.getElementById("filterPlayerSelect").value = "";
@@ -903,7 +963,7 @@
       });
 
       // Render newest games first, with Round 1..N tables inside each game
-      const pendingGames = new Set(storeGet(LS.outbox, []).map(e => e.gameId));
+      const pendingGames = new Set(storeGet(LS.outbox, []).filter(e => e.type !== "delete").map(e => e.gameId));
       const htmlBlocks = [];
       Array.from(gamesGrouped.values()).reverse().forEach(game => {
         htmlBlocks.push(`
@@ -912,6 +972,7 @@
             <span><strong>Date:</strong> ${game.date}</span>
             <span><strong>Time:</strong> ${game.time}</span>
             ${pendingGames.has(game.gameId) ? '<span class="badge badge-warn">⏳ Not synced to Sheet yet</span>' : ''}
+            <button class="del-btn" data-game="${escHtml(game.gameId)}" onclick="deleteGame(this.dataset.game)">🗑 Delete</button>
           </div>
         `);
 
