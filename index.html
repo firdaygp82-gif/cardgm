@@ -102,6 +102,31 @@
       display: flex; flex-wrap: wrap; gap: 4px 14px; word-break: break-word;
     }
 
+    /* ---------- score sheet matrix: players = columns, rounds = rows ---------- */
+    .sheet-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid var(--border); border-radius: 10px; margin-top: 10px; }
+    table.score { margin-top: 0; width: auto; min-width: 100%; border-collapse: separate; border-spacing: 0; }
+    table.score th, table.score td {
+      padding: 9px 12px; text-align: center; white-space: nowrap;
+      border: none; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border);
+    }
+    table.score thead th { background: var(--felt); color: #fff; font-size: 15px; border-right: 2px solid rgba(255,255,255,.35); }
+    table.score thead tr:nth-child(2) th { background: #14573f; font-size: 12px; font-weight: 600; border-right: 1px solid rgba(255,255,255,.2); }
+    table.score thead tr:nth-child(2) th:nth-child(even) { border-right: 2px solid rgba(255,255,255,.35); }
+    table.score .rnd { position: sticky; left: 0; z-index: 2; background: #f1f5f9; text-align: left; font-weight: 700; }
+    table.score thead .rnd { background: var(--felt); color: #fff; z-index: 3; }
+    table.score td.pts { color: var(--muted); font-size: 14px; background: #fff; }
+    table.score td.tot { font-weight: 800; font-size: 17px; background: #f8fafc; border-right: 2px solid #94a3b8; }
+    table.score td.pts.win { color: var(--success); font-weight: 700; }
+    table.score td.pts.drop { color: var(--warning); font-weight: 700; }
+    table.score td.na { color: #cbd5e1; background: #f8fafc; }
+    table.score td.tot.out { background: #fee2e2; color: var(--danger); }
+    table.score td.tot.champ { background: #fef08a; color: #854d0e; }
+    table.score tfoot td, table.score tfoot th { background: #ecfdf5; font-weight: 800; font-size: 17px; border-top: 2px solid var(--primary); border-right: 2px solid #94a3b8; }
+    table.score tfoot td.out { background: #fee2e2; color: var(--danger); }
+    table.score tfoot td.champ { background: #fef08a; color: #854d0e; }
+    table.score tfoot .rnd { background: #d1fae5; }
+    .score-legend { font-size: 12px; color: var(--muted); margin: 8px 0 0; }
+
     .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin: 12px 0; }
     .stat-box { background: #f8fafc; border: 1px solid var(--border); border-radius: 10px; padding: 12px 8px; text-align: center; }
     .stat-box .num { font-size: 24px; font-weight: 800; color: var(--primary); }
@@ -890,43 +915,78 @@
           </div>
         `);
 
-        const sortedRounds = Array.from(game.rounds.keys()).sort((a, b) => a - b);
-        sortedRounds.forEach(rNum => {
-          const roundRows = game.rounds.get(rNum);
-          const trHtml = roundRows.map(item => `
-            <tr>
-              <td class="name"><strong>${item.player}</strong></td>
-              <td data-label="Action">${item.action}</td>
-              <td data-label="Points">+${item.points}</td>
-              <td data-label="Running Total"><strong>${item.total}</strong> (${item.status})</td>
-            </tr>
-          `).join("");
-
-          htmlBlocks.push(`
-            <div class="round-block">
-              <div class="round-block-header">
-                <span>Round ${rNum}</span>
-                <small>${game.date} ${game.time}</small>
-              </div>
-              <table class="stack">
-                <thead>
-                  <tr>
-                    <th>Player</th>
-                    <th>Action</th>
-                    <th>Points</th>
-                    <th>Running Total</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${trHtml}
-                </tbody>
-              </table>
-            </div>
-          `);
-        });
+        htmlBlocks.push(buildScoreSheet(Array.from(game.rounds.values()).flat()));
       });
 
       container.innerHTML = htmlBlocks.join("");
+    }
+
+    /* ==================== SCORE SHEET MATRIX ==================== */
+    // Players across the top (each with a "Pts" and a "Total" sub-column), one row per round.
+    // Total = previous row's total + this round's points, so it builds up round by round.
+
+    function escHtml(v) {
+      return String(v).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function buildScoreSheet(rows, orderedNames) {
+      const sorted = rows.slice().sort((a, b) => Number(a.round) - Number(b.round));
+      const names = (orderedNames || []).slice();
+      sorted.forEach(r => { if (!names.includes(r.player)) names.push(r.player); });
+      if (!names.length || !sorted.length) return '<p class="empty">No rounds played yet.</p>';
+
+      const byCell = new Map();
+      const last = {};
+      sorted.forEach(r => {
+        byCell.set(`${Number(r.round)}|${r.player}`, r);
+        last[r.player] = r;
+      });
+      const rounds = [...new Set(sorted.map(r => Number(r.round)))];
+
+      const head1 = names.map(n => `<th colspan="2">${escHtml(n)}</th>`).join("");
+      const head2 = names.map(() => "<th>Pts</th><th>Total</th>").join("");
+
+      const body = rounds.map(rn => {
+        const cells = names.map(n => {
+          const r = byCell.get(`${rn}|${n}`);
+          if (!r) return '<td class="pts na">—</td><td class="tot na">—</td>';
+          const pts = Number(r.points) || 0;
+          const act = String(r.action || "").toLowerCase();
+          const st = String(r.status || "");
+          let pCls = "pts", pTxt = `+${pts}`;
+          if (act.startsWith("round winner")) { pCls += " win"; pTxt = "🏆 0"; }
+          else if (act.startsWith("drop")) { pCls += " drop"; pTxt = `D +${pts}`; }
+          let tCls = "tot";
+          if (st.includes("FINAL GAME WINNER")) tCls += " champ";
+          else if (st.includes("OUT")) tCls += " out";
+          return `<td class="${pCls}">${pTxt}</td><td class="${tCls}">${r.total}</td>`;
+        }).join("");
+        return `<tr><th class="rnd">Round ${rn}</th>${cells}</tr>`;
+      }).join("");
+
+      const foot = names.map(n => {
+        const r = last[n];
+        if (!r) return '<td colspan="2">—</td>';
+        const st = String(r.status || "");
+        let cls = "", tag = "";
+        if (st.includes("FINAL GAME WINNER")) { cls = "champ"; tag = " 🏆"; }
+        else if (st.includes("OUT")) { cls = "out"; tag = " (OUT)"; }
+        return `<td colspan="2" class="${cls}">${r.total}${tag}</td>`;
+      }).join("");
+
+      return `
+        <div class="sheet-wrap">
+          <table class="score">
+            <thead>
+              <tr><th class="rnd" rowspan="2">Round</th>${head1}</tr>
+              <tr>${head2}</tr>
+            </thead>
+            <tbody>${body}</tbody>
+            <tfoot><tr><th class="rnd">Total</th>${foot}</tr></tfoot>
+          </table>
+        </div>
+        <p class="score-legend">Pts = points this round · Total = running total (previous total + this round) · 🏆 0 = round winner · D = drop · red = out (320+) · swipe sideways for more players</p>
+      `;
     }
 
     /* ==================== LIVE SCOREBOARD RENDER ==================== */
@@ -1005,49 +1065,7 @@
         return;
       }
 
-      const roundsMap = new Map();
-      history.forEach(h => {
-        if (!roundsMap.has(h.round)) {
-          roundsMap.set(h.round, { dateTime: h.dateTime, rows: [] });
-        }
-        roundsMap.get(h.round).rows.push(h);
-      });
-
-      const sortedRoundNumbers = Array.from(roundsMap.keys()).sort((a, b) => a - b);
-
-      container.innerHTML = sortedRoundNumbers.map(rNum => {
-        const group = roundsMap.get(rNum);
-        const rowsHtml = group.rows.map(item => `
-          <tr>
-            <td class="name"><strong>${item.player}</strong></td>
-            <td data-label="Action">${item.action}</td>
-            <td data-label="Points">+${item.points}</td>
-            <td data-label="Running Total"><strong>${item.total}</strong> (${item.status})</td>
-          </tr>
-        `).join("");
-
-        return `
-          <div class="round-block">
-            <div class="round-block-header">
-              <span>Round ${rNum}</span>
-              <small>Saved: ${group.dateTime}</small>
-            </div>
-            <table class="stack">
-              <thead>
-                <tr>
-                  <th>Player</th>
-                  <th>Action</th>
-                  <th>Points</th>
-                  <th>Running Total</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${rowsHtml}
-              </tbody>
-            </table>
-          </div>
-        `;
-      }).join("");
+      container.innerHTML = buildScoreSheet(history, players.map(p => p.name));
     }
 
     window.addEventListener("DOMContentLoaded", () => {
