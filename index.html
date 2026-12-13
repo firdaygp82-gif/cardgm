@@ -2,168 +2,174 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f3d2e" />
   <title>320 Card Game Scoreboard & Archive</title>
   <style>
     :root {
-      --bg: #f4f6f9;
+      --bg: #eef2ef;
       --card: #ffffff;
-      --primary: #2563eb;
+      --felt: #0f3d2e;
+      --primary: #0f6b4a;
       --danger: #dc2626;
       --warning: #d97706;
       --success: #16a34a;
       --gold: #eab308;
       --text: #1e293b;
+      --muted: #64748b;
       --border: #e2e8f0;
     }
-    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
-    body { background: var(--bg); color: var(--text); margin: 0; padding: 20px; }
-    .container { max-width: 1000px; margin: 0 auto; }
-    .card {
-      background: var(--card);
-      border-radius: 10px;
-      padding: 20px;
-      box-shadow: 0 2px 8px rgba(0,0,0,0.06);
-      margin-bottom: 20px;
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    html { -webkit-text-size-adjust: 100%; }
+    body {
+      background: var(--bg); color: var(--text); margin: 0;
+      padding: max(14px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right))
+               max(14px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+      -webkit-tap-highlight-color: transparent;
     }
-    h1, h2, h3 { margin-top: 0; }
+    .container { max-width: 1000px; margin: 0 auto; width: 100%; }
+    .card {
+      background: var(--card); border-radius: 12px; padding: 18px;
+      box-shadow: 0 1px 4px rgba(0,0,0,0.08); margin-bottom: 14px;
+    }
+    .card.header { background: var(--felt); color: #fff; }
+    .card.header h1 { color: #fff; }
+    h1 { font-size: 22px; line-height: 1.25; margin: 0 0 14px; }
+    h2 { font-size: 18px; line-height: 1.3; margin: 0 0 10px; }
+    h3 { font-size: 16px; margin: 0 0 8px; }
+    .rules { font-size: 13px; color: var(--muted); line-height: 1.55; margin: 0 0 12px; }
+
     .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
     input, select, button {
-      padding: 10px 14px;
-      border-radius: 6px;
-      border: 1px solid var(--border);
-      font-size: 14px;
+      padding: 12px 14px; border-radius: 8px; border: 1px solid #cbd5e1;
+      font-size: 16px; min-height: 46px; max-width: 100%;
     }
+    input, select { background: #fff; color: var(--text); }
+    input:focus, select:focus, button:focus-visible { outline: 3px solid rgba(15,107,74,.35); outline-offset: 1px; }
     button {
-      background: var(--primary);
-      color: white;
-      border: none;
-      cursor: pointer;
-      font-weight: 600;
+      background: var(--primary); color: #fff; border: none; cursor: pointer;
+      font-weight: 600; touch-action: manipulation;
     }
-    button:hover:not(:disabled) { opacity: 0.9; }
-    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button:active:not(:disabled) { transform: scale(.98); }
+    button:disabled { opacity: .5; cursor: not-allowed; }
     button.danger { background: var(--danger); }
     button.secondary { background: #475569; }
-    table { width: 100%; border-collapse: collapse; margin-top: 10px; }
-    th, td {
-      padding: 10px 12px;
-      border: 1px solid var(--border);
-      text-align: left;
+    .row input[type="text"] { flex: 1 1 200px; min-width: 0; }
+
+    .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+    .tab-btn { background: rgba(255,255,255,.14); color: #fff; padding: 12px 8px; font-size: 15px; }
+    .tab-btn.active { background: #fff; color: var(--felt); }
+
+    .meta-bar {
+      font-size: 13px; background: rgba(255,255,255,.12); color: #e6f2ec;
+      padding: 10px 12px; border-radius: 8px; display: flex; flex-direction: column; gap: 4px;
+      word-break: break-word;
     }
-    th { background: #f8fafc; font-weight: 600; }
-    .badge {
-      padding: 4px 10px;
-      border-radius: 999px;
-      font-size: 12px;
-      font-weight: 700;
-      display: inline-block;
+
+    .alert-box {
+      background: #fef2f2; border-left: 4px solid var(--danger); color: #991b1b;
+      padding: 12px 16px; border-radius: 8px; margin-bottom: 14px; display: none; font-weight: 500;
     }
+    .winner-banner {
+      background: linear-gradient(135deg, #fef9c3, #fde047); border: 2px solid var(--gold);
+      color: #713f12; padding: 16px; border-radius: 12px; margin-bottom: 14px;
+      display: none; font-size: 17px; font-weight: 700; text-align: center; line-height: 1.4;
+    }
+
+    .badge { padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; display: inline-block; white-space: nowrap; }
     .badge-active { background: #dcfce7; color: var(--success); }
     .badge-out { background: #fee2e2; color: var(--danger); }
     .badge-warn { background: #fef3c7; color: var(--warning); }
     .badge-winner { background: #fef08a; color: #854d0e; border: 1px solid var(--gold); }
-    .alert-box {
-      background: #fef2f2;
-      border-left: 4px solid var(--danger);
-      color: #991b1b;
-      padding: 12px 16px;
-      border-radius: 6px;
-      margin-bottom: 15px;
-      display: none;
-      font-weight: 500;
-    }
-    .winner-banner {
-      background: linear-gradient(135deg, #fef9c3, #fde047);
-      border: 2px solid #eab308;
-      color: #713f12;
-      padding: 18px 20px;
-      border-radius: 10px;
-      margin-bottom: 20px;
-      display: none;
-      font-size: 18px;
-      font-weight: 700;
-      text-align: center;
-    }
-    .meta-bar {
-      font-size: 13px;
-      color: #475569;
-      background: #f8fafc;
-      padding: 8px 12px;
-      border-radius: 6px;
-      margin-top: 12px;
-      display: flex;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 8px;
-    }
-    .round-block {
-      margin-bottom: 22px;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      overflow: hidden;
-    }
+
+    /* ---------- tables (desktop) ---------- */
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+    th, td { padding: 10px 12px; border: 1px solid var(--border); text-align: left; vertical-align: middle; }
+    th { background: #f8fafc; font-weight: 600; font-size: 14px; }
+    td select { width: 100%; min-width: 190px; }
+    td input[type="number"] { width: 100px; }
+
+    .round-block { margin-bottom: 14px; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
     .round-block-header {
-      background: #1e293b;
-      color: #ffffff;
-      padding: 10px 14px;
-      font-weight: 700;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
+      background: var(--felt); color: #fff; padding: 10px 14px; font-weight: 700;
+      display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
     }
-    .round-block table {
-      margin-top: 0;
-      border: none;
+    .round-block-header small { font-size: 12px; font-weight: 400; opacity: .85; }
+    .round-block table { margin-top: 0; border: none; }
+    .match-head {
+      margin: 16px 0 10px; padding: 10px 12px; background: #ecfdf5;
+      border-left: 4px solid var(--primary); border-radius: 6px; font-size: 14px;
+      display: flex; flex-wrap: wrap; gap: 4px 14px; word-break: break-word;
     }
-    .stats-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-      gap: 12px;
-      margin: 15px 0;
+
+    .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin: 12px 0; }
+    .stat-box { background: #f8fafc; border: 1px solid var(--border); border-radius: 10px; padding: 12px 8px; text-align: center; }
+    .stat-box .num { font-size: 24px; font-weight: 800; color: var(--primary); }
+    .stat-box .lbl { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    .empty { color: var(--muted); font-size: 14px; margin: 0; }
+
+    .filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+    .filters select, .filters button { width: 100%; }
+
+    /* ---------- modal (replaces alert/confirm, which fail in many APK WebViews) ---------- */
+    .modal {
+      position: fixed; inset: 0; background: rgba(15,23,42,.55); z-index: 50;
+      display: flex; align-items: center; justify-content: center; padding: 20px;
     }
-    .stat-box {
-      background: #f8fafc;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 12px;
-      text-align: center;
-    }
-    .stat-box .num {
-      font-size: 22px;
-      font-weight: 800;
-      color: var(--primary);
-    }
-    .stat-box .lbl {
-      font-size: 12px;
-      color: #64748b;
-      margin-top: 4px;
-    }
-    .tabs {
-      display: flex;
-      gap: 8px;
-      margin-bottom: 16px;
-      border-bottom: 2px solid var(--border);
-      padding-bottom: 10px;
-    }
-    .tab-btn {
-      background: #e2e8f0;
-      color: #334155;
-    }
-    .tab-btn.active {
-      background: var(--primary);
-      color: #ffffff;
+    .modal[hidden] { display: none; }
+    .modal-box { background: #fff; border-radius: 14px; padding: 20px; width: 100%; max-width: 380px; }
+    .modal-box p { white-space: pre-line; line-height: 1.5; margin: 0 0 16px; }
+    .modal-box .row button { flex: 1; }
+
+    /* ---------- MOBILE ---------- */
+    @media (max-width: 700px) {
+      .card { padding: 14px; border-radius: 12px; }
+      h1 { font-size: 20px; }
+      .row > button { flex: 1 1 140px; }
+
+      /* every table becomes a stack of labelled rows */
+      table.stack, table.stack tbody { display: block; }
+      table.stack thead { display: none; }
+      table.stack tr {
+        display: block; background: #fff; border: 1px solid var(--border);
+        border-radius: 10px; margin-bottom: 10px; padding: 4px 12px; overflow: hidden;
+      }
+      .round-block table.stack tr { border: none; border-bottom: 1px solid var(--border); border-radius: 0; margin: 0; }
+      .round-block table.stack tr:last-child { border-bottom: none; }
+      table.stack td {
+        display: flex; justify-content: space-between; align-items: center; gap: 12px;
+        border: none; padding: 8px 0; text-align: right; font-size: 15px;
+      }
+      table.stack td + td { border-top: 1px dashed var(--border); }
+      table.stack td::before {
+        content: attr(data-label); font-size: 12px; font-weight: 600; color: var(--muted);
+        text-align: left; flex: 0 0 auto;
+      }
+      table.stack td.name { font-size: 18px; justify-content: flex-start; padding-top: 10px; }
+      table.stack td.name::before { content: none; }
+      /* controls span the full width */
+      table.stack td.ctl { flex-direction: column; align-items: stretch; text-align: left; gap: 6px; }
+      table.stack td.ctl select, table.stack td.ctl input[type="number"] { width: 100%; min-width: 0; }
+      table.stack td.ctl.hide-empty { display: none; }
+
+      /* keep the main action reachable while scrolling */
+      .sticky-actions {
+        position: sticky; bottom: max(8px, env(safe-area-inset-bottom));
+        background: var(--card); padding: 10px 0 0; margin-top: 8px; z-index: 5;
+      }
+      .sticky-actions button { width: 100%; box-shadow: 0 4px 14px rgba(15,61,46,.3); }
+      .filters { grid-template-columns: 1fr; }
     }
   </style>
 </head>
 <body>
   <div class="container">
     <!-- Top Header & Navigation Tabs -->
-    <div class="card">
+    <div class="card header">
       <h1>320 Card Game Scorekeeper</h1>
       <div class="tabs">
         <button id="tabLiveBtn" class="tab-btn active" onclick="switchView('live')">Live Match</button>
-        <button id="tabArchiveBtn" class="tab-btn" onclick="switchView('archive')">Archived Games & Player History</button>
+        <button id="tabArchiveBtn" class="tab-btn" onclick="switchView('archive')">Archive & History</button>
       </div>
       <div class="meta-bar">
         <span><strong>Current Match ID:</strong> <span id="gameIdDisplay"></span></span>
@@ -187,11 +193,11 @@
 
       <div class="card">
         <h2><span id="roundHeader">Round 1</span> — Enter Round Scores</h2>
-        <p style="font-size: 14px; color: #64748b;">
+        <p class="rules">
           Rules: <strong>Round Winner (Declare) = 0 pts</strong> | Play = <strong>2–80 pts</strong> | Drop = <strong>20 pts</strong> (Max 3 drops) | Out at <strong>320+ pts</strong> | Last player below 320 wins.
         </p>
 
-        <table>
+        <table class="stack">
           <thead>
             <tr>
               <th>Player</th>
@@ -206,7 +212,7 @@
           <tbody id="playerTable"></tbody>
         </table>
 
-        <div class="row" style="margin-top: 20px;">
+        <div class="row sticky-actions">
           <button id="submitRoundBtn" onclick="submitRound()">Submit Round & Save to Sheet</button>
         </div>
       </div>
@@ -214,7 +220,7 @@
       <div class="card">
         <h2>Current Match — Round-by-Round Score Sheet</h2>
         <div id="roundTablesContainer">
-          <p style="color: #64748b; font-size: 14px;">No rounds played yet.</p>
+          <p class="empty">No rounds played yet.</p>
         </div>
       </div>
     </div>
@@ -223,7 +229,7 @@
     <div id="archiveView" style="display: none;">
       <div class="card">
         <h2>Archived Games & Player History</h2>
-        <div class="row">
+        <div class="filters">
           <button class="secondary" onclick="fetchPastGames()">Sync Archive from Sheet</button>
 
           <!-- Filter 1: Date -->
@@ -232,7 +238,7 @@
           </select>
 
           <!-- Filter 2: Specific Game on that Date -->
-          <select id="filterGameSelect" onchange="renderArchiveResults()" style="min-width: 250px;">
+          <select id="filterGameSelect" onchange="renderArchiveResults()">
             <option value="">All Games (Matching Date)</option>
           </select>
 
@@ -255,8 +261,18 @@
       <div class="card">
         <h2 id="archiveResultsHeading">Archived Round Results</h2>
         <div id="archiveTablesContainer">
-          <p style="color: #64748b; font-size: 14px;">Click "Sync Archive from Sheet" to load past games.</p>
+          <p class="empty">Click "Sync Archive from Sheet" to load past games.</p>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="modal" class="modal" hidden>
+    <div class="modal-box" role="dialog" aria-modal="true">
+      <p id="modalMsg"></p>
+      <div class="row">
+        <button class="secondary" id="modalCancel">Cancel</button>
+        <button id="modalOk">OK</button>
       </div>
     </div>
   </div>
@@ -306,6 +322,20 @@
       const box = document.getElementById("alertBox");
       box.textContent = msg;
       box.style.display = "block";
+      box.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+
+    function askConfirm(msg) {
+      return new Promise(resolve => {
+        const modal = document.getElementById("modal");
+        const ok = document.getElementById("modalOk");
+        const cancel = document.getElementById("modalCancel");
+        document.getElementById("modalMsg").textContent = msg;
+        modal.hidden = false;
+        const done = v => { modal.hidden = true; ok.onclick = cancel.onclick = null; resolve(v); };
+        ok.onclick = () => done(true);
+        cancel.onclick = () => done(false);
+      });
     }
 
     function clearAlert() {
@@ -374,7 +404,7 @@
         ptsInput.value = DROP_PENALTY;
         ptsInput.disabled = true;
         if (player.drops >= MAX_ALLOWED_DROPS) {
-          alert(`⚠️ ALERT: ${player.name} has already dropped ${player.drops} rounds! Dropping again exceeds the 3-round drop limit.`);
+          showAlert(`⚠️ ALERT: ${player.name} has already dropped ${player.drops} rounds! Dropping again exceeds the 3-round drop limit.`);
         }
       } else {
         ptsInput.value = "";
@@ -416,7 +446,7 @@
           }
         } else if (action === "drop") {
           if (p.drops >= MAX_ALLOWED_DROPS) {
-            const proceed = confirm(
+            const proceed = await askConfirm(
               `🚨 DROP LIMIT ALERT: ${p.name} has already used all ${MAX_ALLOWED_DROPS} drops!\n\nClick OK to allow an extra drop (+20 pts), or Cancel to change their action.`
             );
             if (!proceed) return;
@@ -642,7 +672,7 @@
 
       const container = document.getElementById("archiveTablesContainer");
       if (filtered.length === 0) {
-        container.innerHTML = '<p style="color: #64748b; font-size: 14px;">No archived records match the selected date or player.</p>';
+        container.innerHTML = '<p class="empty">No archived records match the selected date or player.</p>';
         return;
       }
 
@@ -669,8 +699,10 @@
       const htmlBlocks = [];
       Array.from(gamesGrouped.values()).reverse().forEach(game => {
         htmlBlocks.push(`
-          <div style="margin: 18px 0 10px; padding: 8px 12px; background: #eff6ff; border-left: 4px solid var(--primary); border-radius: 4px;">
-            <strong>Match:</strong> ${game.gameId} &nbsp;|&nbsp; <strong>Date:</strong> ${game.date} &nbsp;|&nbsp; <strong>Time:</strong> ${game.time}
+          <div class="match-head">
+            <span><strong>Match:</strong> ${game.gameId}</span>
+            <span><strong>Date:</strong> ${game.date}</span>
+            <span><strong>Time:</strong> ${game.time}</span>
           </div>
         `);
 
@@ -679,11 +711,10 @@
           const roundRows = game.rounds.get(rNum);
           const trHtml = roundRows.map(item => `
             <tr>
-              <td><strong>${item.player}</strong></td>
-              <td>Round ${item.round}</td>
-              <td>${item.action}</td>
-              <td>+${item.points}</td>
-              <td><strong>${item.total}</strong> (${item.status})</td>
+              <td class="name"><strong>${item.player}</strong></td>
+              <td data-label="Action">${item.action}</td>
+              <td data-label="Points">+${item.points}</td>
+              <td data-label="Running Total"><strong>${item.total}</strong> (${item.status})</td>
             </tr>
           `).join("");
 
@@ -691,13 +722,12 @@
             <div class="round-block">
               <div class="round-block-header">
                 <span>Round ${rNum}</span>
-                <span style="font-size: 12px; font-weight: 400;">${game.date} ${game.time}</span>
+                <small>${game.date} ${game.time}</small>
               </div>
-              <table>
+              <table class="stack">
                 <thead>
                   <tr>
                     <th>Player</th>
-                    <th>Round</th>
                     <th>Action</th>
                     <th>Points</th>
                     <th>Running Total</th>
@@ -717,8 +747,8 @@
 
     /* ==================== LIVE SCOREBOARD RENDER ==================== */
 
-    function resetGame() {
-      if (!confirm("Start a brand new game? (Current game remains saved in Google Sheets)")) return;
+    async function resetGame() {
+      if (!(await askConfirm("Start a brand new game? (Current game remains saved in Google Sheets)"))) return;
       currentGameId = generateGameId();
       round = 1;
       players = [];
@@ -756,16 +786,16 @@
 
         return `
           <tr>
-            <td><strong>${p.name}</strong></td>
-            <td><strong>${p.total}</strong> / 320</td>
-            <td>${p.roundsPlayed}</td>
-            <td>
+            <td class="name"><strong>${p.name}</strong></td>
+            <td data-label="Total Points"><strong>${p.total}</strong> / 320</td>
+            <td data-label="Rounds Played">${p.roundsPlayed}</td>
+            <td data-label="Drops Used">
               <span class="badge ${p.drops >= 3 ? 'badge-warn' : ''}">
                 ${p.drops} / 3
               </span>
             </td>
-            <td>${statusBadge}</td>
-            <td>
+            <td data-label="Status">${statusBadge}</td>
+            <td class="ctl ${disableInputs ? 'hide-empty' : ''}" data-label="Round Action">
               ${disableInputs ? '—' : `
                 <select id="action-${p.id}" onchange="handleActionChange(${p.id})">
                   <option value="play">Play Round (2–80)</option>
@@ -774,9 +804,9 @@
                 </select>
               `}
             </td>
-            <td>
+            <td class="ctl ${disableInputs ? 'hide-empty' : ''}" data-label="Points">
               ${disableInputs ? '—' : `
-                <input type="number" id="pts-${p.id}" min="2" max="80" placeholder="2 - 80" style="width: 100px;" />
+                <input type="number" inputmode="numeric" id="pts-${p.id}" min="2" max="80" placeholder="2 - 80" />
               `}
             </td>
           </tr>
@@ -785,7 +815,7 @@
 
       const container = document.getElementById("roundTablesContainer");
       if (history.length === 0) {
-        container.innerHTML = '<p style="color: #64748b; font-size: 14px;">No rounds played yet.</p>';
+        container.innerHTML = '<p class="empty">No rounds played yet.</p>';
         return;
       }
 
@@ -803,11 +833,10 @@
         const group = roundsMap.get(rNum);
         const rowsHtml = group.rows.map(item => `
           <tr>
-            <td><strong>${item.player}</strong></td>
-            <td>Round ${item.round}</td>
-            <td>${item.action}</td>
-            <td>+${item.points}</td>
-            <td><strong>${item.total}</strong> (${item.status})</td>
+            <td class="name"><strong>${item.player}</strong></td>
+            <td data-label="Action">${item.action}</td>
+            <td data-label="Points">+${item.points}</td>
+            <td data-label="Running Total"><strong>${item.total}</strong> (${item.status})</td>
           </tr>
         `).join("");
 
@@ -815,13 +844,12 @@
           <div class="round-block">
             <div class="round-block-header">
               <span>Round ${rNum}</span>
-              <span style="font-size: 12px; font-weight: 400; opacity: 0.85;">Saved: ${group.dateTime}</span>
+              <small>Saved: ${group.dateTime}</small>
             </div>
-            <table>
+            <table class="stack">
               <thead>
                 <tr>
                   <th>Player</th>
-                  <th>Round</th>
                   <th>Action</th>
                   <th>Points</th>
                   <th>Running Total</th>
