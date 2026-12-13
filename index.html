@@ -174,6 +174,8 @@
       <div class="meta-bar">
         <span><strong>Current Match ID:</strong> <span id="gameIdDisplay"></span></span>
         <span id="syncStatus">Google Sheet: Ready</span>
+        <span id="localStatus"></span>
+        <button id="syncNowBtn" class="secondary" style="display:none; min-height:36px; padding:6px 12px; font-size:14px; align-self:flex-start;" onclick="flushOutbox(true)">Sync now</button>
       </div>
     </div>
 
@@ -213,7 +215,7 @@
         </table>
 
         <div class="row sticky-actions">
-          <button id="submitRoundBtn" onclick="submitRound()">Submit Round & Save to Sheet</button>
+          <button id="submitRoundBtn" onclick="submitRound()">Submit Round & Save</button>
         </div>
       </div>
 
@@ -293,6 +295,110 @@
     let history = [];
     let gameOver = false;
     let cachedSheetRows = [];
+    let winnerText = "";
+
+    /* ==================== LOCAL STORE (works with no connection) ==================== */
+    // Everything is written to this device FIRST. Google Sheets is a background sync.
+    const LS = { live: "s320.live.v1", outbox: "s320.outbox.v1", archive: "s320.archive.v1" };
+
+    const storage = (() => {
+      try {
+        const k = "__s320_test__";
+        localStorage.setItem(k, "1");
+        localStorage.removeItem(k);
+        return localStorage;
+      } catch (e) {
+        // Storage blocked: fall back to memory so the app still runs (data lost on close)
+        const mem = {};
+        return {
+          volatile: true,
+          getItem: k => (k in mem ? mem[k] : null),
+          setItem: (k, v) => { mem[k] = String(v); },
+          removeItem: k => { delete mem[k]; }
+        };
+      }
+    })();
+
+    let storageWarned = false;
+    function storeGet(key, fallback) {
+      try {
+        const raw = storage.getItem(key);
+        return raw === null ? fallback : JSON.parse(raw);
+      } catch (e) { return fallback; }
+    }
+    function storeSet(key, value) {
+      try { storage.setItem(key, JSON.stringify(value)); return true; }
+      catch (e) {
+        if (!storageWarned) {
+          storageWarned = true;
+          showAlert("⚠️ Could not save to this device's storage (it may be full).");
+        }
+        return false;
+      }
+    }
+
+    // --- current (live) game: survives refresh, app close, and no signal ---
+    function saveLiveState() {
+      storeSet(LS.live, { currentGameId, round, players, history, gameOver, winnerText });
+    }
+    function restoreLiveState() {
+      const st = storeGet(LS.live, null);
+      if (!st || !st.currentGameId || !Array.isArray(st.players) || !Array.isArray(st.history)) return;
+      currentGameId = st.currentGameId;
+      round = Number(st.round) || 1;
+      players = st.players;
+      history = st.history;
+      gameOver = !!st.gameOver;
+      winnerText = st.winnerText || "";
+      if (gameOver && winnerText) showWinnerBanner(winnerText);
+    }
+
+    // --- local archive: every round ever played here + everything synced from the sheet ---
+    function rowKey(r) { return `${r.gameId}|${r.round}|${r.player}`; }
+
+    function recordToRow(gameId, rec) {
+      const dt = String(rec.dateTime || "");
+      const sp = dt.indexOf(" ");
+      return {
+        gameId,
+        date: sp > -1 ? dt.slice(0, sp) : dt,
+        time: sp > -1 ? dt.slice(sp + 1) : "",
+        round: rec.round,
+        player: rec.player,
+        action: rec.action,
+        points: rec.points,
+        total: rec.total,
+        status: rec.status
+      };
+    }
+
+    // Union of both lists (later list wins on duplicates). Never drops local rows.
+    function mergeRows(base, incoming) {
+      const map = new Map();
+      [...base, ...incoming].forEach(r => { if (r) map.set(rowKey(r), r); });
+      return Array.from(map.values()).sort((a, b) => {
+        const ga = String(a.gameId || ""), gb = String(b.gameId || "");
+        if (ga !== gb) return ga < gb ? -1 : 1;
+        return Number(a.round) - Number(b.round);
+      });
+    }
+
+    function saveRoundLocally(gameId, records, completedRound) {
+      // 1) archive copy (so History works offline)
+      const rows = records.map(r => recordToRow(gameId, r));
+      cachedSheetRows = mergeRows(storeGet(LS.archive, []), rows);
+      storeSet(LS.archive, cachedSheetRows);
+      // 2) outbox entry (waits here until Google Sheets confirms reachable)
+      const outbox = storeGet(LS.outbox, []);
+      outbox.push({
+        id: `${gameId}#${completedRound}`,
+        gameId,
+        round: completedRound,
+        records: JSON.parse(JSON.stringify(records)),
+        queuedAt: Date.now()
+      });
+      storeSet(LS.outbox, outbox);
+    }
 
     function switchView(view) {
       document.getElementById("liveView").style.display = view === "live" ? "block" : "none";
@@ -346,6 +452,7 @@
 
     function showWinnerBanner(text) {
       const banner = document.getElementById("winnerBanner");
+      winnerText = text;
       banner.innerHTML = text;
       banner.style.display = "block";
     }
@@ -377,6 +484,7 @@
       });
 
       input.value = "";
+      saveLiveState();
       render();
     }
 
@@ -520,58 +628,132 @@
 
       const completedRound = round;
       round += 1;
+
+      // Save on this device first (never lost), then try Google Sheets in the background
+      saveRoundLocally(currentGameId, roundRecords, completedRound);
+      saveLiveState();
       render();
-      await syncToGoogleSheet(roundRecords, completedRound);
+      updateLocalStatus();
+      await flushOutbox();
     }
 
-    async function syncToGoogleSheet(records, completedRound) {
-      const statusEl = document.getElementById("syncStatus");
-      if (!GOOGLE_SCRIPT_URL || GOOGLE_SCRIPT_URL.includes("YOUR_GOOGLE_APPS_SCRIPT")) {
-        statusEl.textContent = "Google Sheet: Paste your Web App URL in index.html to sync";
+    /* ==================== BACKGROUND SYNC (outbox -> Google Sheets) ==================== */
+
+    function sheetConfigured() {
+      return GOOGLE_SCRIPT_URL && !GOOGLE_SCRIPT_URL.includes("YOUR_GOOGLE_APPS_SCRIPT");
+    }
+
+    function setSync(msg) {
+      document.getElementById("syncStatus").textContent = msg;
+    }
+
+    function updateLocalStatus() {
+      const pending = storeGet(LS.outbox, []).length;
+      let txt = `💾 On this device: ${cachedSheetRows.length} round record(s)`;
+      if (pending) txt += ` · ${pending} round(s) waiting to sync`;
+      if (navigator.onLine === false) txt += " · Offline";
+      if (storage.volatile) txt += " · ⚠ storage blocked (data lost when app closes)";
+      document.getElementById("localStatus").textContent = txt;
+      document.getElementById("syncNowBtn").style.display = pending ? "" : "none";
+    }
+
+    async function fetchWithTimeout(url, opts = {}, ms = 15000) {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), ms);
+      try { return await fetch(url, { ...opts, signal: ctrl.signal }); }
+      finally { clearTimeout(t); }
+    }
+
+    let flushing = false;
+    async function flushOutbox(manual = false) {
+      if (flushing) return;
+      let outbox = storeGet(LS.outbox, []);
+      if (!outbox.length) { updateLocalStatus(); return; }
+
+      if (!sheetConfigured()) {
+        setSync("Google Sheet: URL not set — saved on this device only");
+        updateLocalStatus();
+        return;
+      }
+      if (navigator.onLine === false) {
+        setSync(`Google Sheet: Offline — ${outbox.length} round(s) saved on this device`);
+        updateLocalStatus();
+        if (manual) showAlert("You're offline. Your rounds are safe on this device and will sync automatically.");
         return;
       }
 
-      statusEl.textContent = `Google Sheet: Saving Round ${completedRound}...`;
+      flushing = true;
+      let failed = false;
       try {
-        await fetch(GOOGLE_SCRIPT_URL, {
-          method: "POST",
-          mode: "no-cors",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            gameId: currentGameId,
-            records
-          })
-        });
-        statusEl.textContent = `Google Sheet: Round ${completedRound} saved (${getFormattedDateTime()})`;
-      } catch (err) {
-        statusEl.textContent = "Google Sheet: Save failed";
-        showAlert("Failed to save to Google Sheets. Check your Web App URL.");
+        while (outbox.length) {
+          const entry = outbox[0];
+          setSync(`Google Sheet: Syncing Round ${entry.round}...`);
+          try {
+            await fetchWithTimeout(GOOGLE_SCRIPT_URL, {
+              method: "POST",
+              mode: "no-cors",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ gameId: entry.gameId, records: entry.records })
+            });
+          } catch (err) {
+            failed = true;
+            break;
+          }
+          // Re-read so rounds queued while we were sending are not overwritten
+          outbox = storeGet(LS.outbox, []).filter(x => x.id !== entry.id);
+          storeSet(LS.outbox, outbox);
+        }
+      } finally {
+        flushing = false;
       }
+
+      if (failed) {
+        setSync(`Google Sheet: No connection — ${outbox.length} round(s) saved on this device, will retry`);
+        if (manual) showAlert("Still can't reach Google Sheets. Your rounds are safe on this device and will sync automatically.");
+      } else {
+        setSync(`Google Sheet: All rounds saved (${getFormattedDateTime()})`);
+      }
+      updateLocalStatus();
     }
 
     /* ==================== ARCHIVE & PLAYER HISTORY LOGIC ==================== */
 
     async function fetchPastGames() {
       clearAlert();
-      const statusEl = document.getElementById("syncStatus");
-      if (!GOOGLE_SCRIPT_URL || GOOGLE_SCRIPT_URL.includes("YOUR_GOOGLE_APPS_SCRIPT")) {
-        statusEl.textContent = "Google Sheet: URL not configured";
+      await flushOutbox();   // push waiting rounds first
+
+      const localRows = storeGet(LS.archive, []);
+
+      if (!sheetConfigured()) {
+        cachedSheetRows = mergeRows(localRows, []);
+        populateArchiveDropdowns();
+        renderArchiveResults();
+        setSync("Google Sheet: URL not configured — showing data saved on this device");
+        updateLocalStatus();
         return;
       }
 
-      statusEl.textContent = "Google Sheet: Loading archived history...";
+      setSync("Google Sheet: Loading archived history...");
       try {
-        const res = await fetch(GOOGLE_SCRIPT_URL, { redirect: "follow" });
+        const res = await fetchWithTimeout(GOOGLE_SCRIPT_URL, { redirect: "follow" });
         const data = await res.json();
-        cachedSheetRows = data.rows || [];
+        const sheetRows = Array.isArray(data.rows) ? data.rows : [];
+
+        // Union: sheet rows + anything only stored locally (never wipes local data)
+        cachedSheetRows = mergeRows(localRows, sheetRows);
+        storeSet(LS.archive, cachedSheetRows);
 
         populateArchiveDropdowns();
         renderArchiveResults();
-        statusEl.textContent = `Google Sheet: Loaded ${cachedSheetRows.length} round record(s)`;
+        setSync(`Google Sheet: Synced — ${sheetRows.length} record(s) from sheet`);
       } catch (err) {
-        statusEl.textContent = "Google Sheet: Archive load failed";
-        showAlert("Could not load archive from Google Sheets. Check your Web App URL and 'Anyone' access setting.");
+        // Offline / sheet unreachable: show what is on the device
+        cachedSheetRows = mergeRows(localRows, []);
+        populateArchiveDropdowns();
+        renderArchiveResults();
+        setSync("Google Sheet: Offline — showing data saved on this device");
       }
+      updateLocalStatus();
     }
 
     function populateArchiveDropdowns() {
@@ -696,6 +878,7 @@
       });
 
       // Render newest games first, with Round 1..N tables inside each game
+      const pendingGames = new Set(storeGet(LS.outbox, []).map(e => e.gameId));
       const htmlBlocks = [];
       Array.from(gamesGrouped.values()).reverse().forEach(game => {
         htmlBlocks.push(`
@@ -703,6 +886,7 @@
             <span><strong>Match:</strong> ${game.gameId}</span>
             <span><strong>Date:</strong> ${game.date}</span>
             <span><strong>Time:</strong> ${game.time}</span>
+            ${pendingGames.has(game.gameId) ? '<span class="badge badge-warn">⏳ Not synced to Sheet yet</span>' : ''}
           </div>
         `);
 
@@ -748,14 +932,16 @@
     /* ==================== LIVE SCOREBOARD RENDER ==================== */
 
     async function resetGame() {
-      if (!(await askConfirm("Start a brand new game? (Current game remains saved in Google Sheets)"))) return;
+      if (!(await askConfirm("Start a brand new game? (The current game stays saved in the History tab)"))) return;
       currentGameId = generateGameId();
       round = 1;
       players = [];
       history = [];
       gameOver = false;
+      winnerText = "";
       clearAlert();
       document.getElementById("winnerBanner").style.display = "none";
+      saveLiveState();
       render();
     }
 
@@ -865,9 +1051,19 @@
     }
 
     window.addEventListener("DOMContentLoaded", () => {
+      restoreLiveState();                                    // resume the game in progress
+      cachedSheetRows = mergeRows(storeGet(LS.archive, []), []);
       render();
-      fetchPastGames();
+      if (cachedSheetRows.length) { populateArchiveDropdowns(); renderArchiveResults(); }
+      updateLocalStatus();
+      fetchPastGames();                                      // sends waiting rounds, then refreshes archive
     });
+
+    // Retry sync whenever the connection might be back
+    window.addEventListener("online", () => flushOutbox());
+    window.addEventListener("offline", updateLocalStatus);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) flushOutbox(); });
+    setInterval(() => flushOutbox(), 30000);
   </script>
 </body>
 </html>
