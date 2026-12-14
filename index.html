@@ -151,6 +151,16 @@
     .modal-box p { white-space: pre-line; line-height: 1.5; margin: 0 0 16px; }
     .modal-box .row button { flex: 1; }
 
+    /* ---------- edit-a-round ---------- */
+    .modal-box.wide { max-width: 460px; max-height: 90vh; overflow-y: auto; }
+    .modal-box h3 { margin: 0 0 6px; }
+    .er-hint { font-size: 13px; color: var(--muted); margin: 0 0 12px; white-space: normal; }
+    .er-row { display: grid; grid-template-columns: 1fr 1.4fr 80px; gap: 8px; align-items: center; margin-bottom: 8px; }
+    .er-row select, .er-row input { width: 100%; min-width: 0; }
+    .er-err { color: var(--danger); font-weight: 600; margin: 0 0 10px; display: none; }
+    table.score td.pts.editable, table.score th.rnd.editable { cursor: pointer; }
+    table.score td.pts.editable:hover, table.score th.rnd.editable:hover { background: #fef9c3; }
+
     /* ---------- MOBILE ---------- */
     @media (max-width: 700px) {
       .card { padding: 14px; border-radius: 12px; }
@@ -226,7 +236,7 @@
       <div class="card">
         <h2><span id="roundHeader">Round 1</span> — Enter Round Scores</h2>
         <p class="rules">
-          Rules: <strong>Round Winner (Declare) = 0 pts</strong> | Play = <strong>2–80 pts</strong> | Drop = <strong>20 pts</strong> (Max 3 drops) | Out at <strong>320+ pts</strong> | Last player below 320 wins.
+          Rules: <strong>Round Winner (Declare) = 0 pts</strong> | Play = <strong>2–80 pts</strong> | Drop = <strong>20 pts</strong> | Middle Drop = <strong>40 pts</strong> (Max 3 drops) | Out at <strong>320+ pts</strong> | Last player below 320 wins.
         </p>
 
         <table class="stack">
@@ -309,6 +319,19 @@
     </div>
   </div>
 
+  <div id="editModal" class="modal" hidden>
+    <div class="modal-box wide" role="dialog" aria-modal="true">
+      <h3 id="editTitle">Edit Round</h3>
+      <p class="er-hint">Fix a mistake: change the action or points. Totals for all later rounds update automatically.</p>
+      <div id="editBody"></div>
+      <p id="editErr" class="er-err"></p>
+      <div class="row">
+        <button class="secondary" onclick="closeEditRound()">Cancel</button>
+        <button onclick="saveEditRound()">Save changes</button>
+      </div>
+    </div>
+  </div>
+
   <script>
     // PASTE YOUR GOOGLE APPS SCRIPT WEB APP URL BELOW
     const GOOGLE_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxiYTgICM8Keg86bKEzWruRaNvRZEcPFoRpQCU09eu-YTRlOE7E19jiIqKB9tgGVcL5EA/exec";
@@ -322,7 +345,50 @@
     const MIN_ROUND_POINTS = 2;
     const MAX_ROUND_POINTS = 80;
     const DROP_PENALTY = 20;
+    const MIDDLE_DROP_PENALTY = 40;
     const MAX_ALLOWED_DROPS = 3;
+    const SOUND_ENABLED = true;   // chime + spoken winner name after each round
+
+    function isDropAction(a) { return a === "drop" || a === "drop40"; }
+    function dropPoints(a) { return a === "drop40" ? MIDDLE_DROP_PENALTY : DROP_PENALTY; }
+
+    /* ==================== SOUND: announce the round winner ==================== */
+    let audioCtx = null;
+    function unlockAudio() {
+      try {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC && !audioCtx) audioCtx = new AC();
+        if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+        if (window.speechSynthesis) { window.speechSynthesis.getVoices(); }
+      } catch (e) {}
+    }
+    function playChime() {
+      try {
+        if (!audioCtx) return;
+        const t0 = audioCtx.currentTime;
+        [523.25, 659.25, 783.99].forEach((f, i) => {
+          const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+          o.type = "triangle"; o.frequency.value = f;
+          g.gain.setValueAtTime(0.0001, t0 + i * 0.14);
+          g.gain.exponentialRampToValueAtTime(0.3, t0 + i * 0.14 + 0.02);
+          g.gain.exponentialRampToValueAtTime(0.0001, t0 + i * 0.14 + 0.35);
+          o.connect(g); g.connect(audioCtx.destination);
+          o.start(t0 + i * 0.14); o.stop(t0 + i * 0.14 + 0.4);
+        });
+      } catch (e) {}
+    }
+    function announce(text) {
+      if (!SOUND_ENABLED) return;
+      playChime();
+      try {
+        if (window.speechSynthesis) {
+          window.speechSynthesis.cancel();
+          const u = new SpeechSynthesisUtterance(text);
+          u.rate = 0.95; u.volume = 1;
+          setTimeout(() => window.speechSynthesis.speak(u), 450);  // after the chime
+        }
+      } catch (e) {}
+    }
 
     let currentGameId = generateGameId();
     let round = 1;
@@ -467,12 +533,13 @@
       box.scrollIntoView({ behavior: "smooth", block: "center" });
     }
 
-    function askConfirm(msg) {
+    function askConfirm(msg, okLabel = "OK", cancelLabel = "Cancel") {
       return new Promise(resolve => {
         const modal = document.getElementById("modal");
         const ok = document.getElementById("modalOk");
         const cancel = document.getElementById("modalCancel");
         document.getElementById("modalMsg").textContent = msg;
+        ok.textContent = okLabel; cancel.textContent = cancelLabel;
         modal.hidden = false;
         const done = v => { modal.hidden = true; ok.onclick = cancel.onclick = null; resolve(v); };
         ok.onclick = () => done(true);
@@ -544,8 +611,8 @@
             }
           }
         });
-      } else if (action === "drop") {
-        ptsInput.value = DROP_PENALTY;
+      } else if (isDropAction(action)) {
+        ptsInput.value = dropPoints(action);
         ptsInput.disabled = true;
         if (player.drops >= MAX_ALLOWED_DROPS) {
           showAlert(`⚠️ ALERT: ${player.name} has already dropped ${player.drops} rounds! Dropping again exceeds the 3-round drop limit.`);
@@ -559,6 +626,7 @@
     async function submitRound() {
       clearAlert();
       if (gameOver) return;
+      unlockAudio();   // user tapped Submit: allow sound
 
       const activePlayers = players.filter(p => !p.isOut);
       if (activePlayers.length < 2) {
@@ -588,15 +656,29 @@
             showAlert(`Invalid points for ${p.name}: Must be between ${MIN_ROUND_POINTS} and ${MAX_ROUND_POINTS}.`);
             return;
           }
-        } else if (action === "drop") {
+        } else if (isDropAction(action)) {
           if (p.drops >= MAX_ALLOWED_DROPS) {
             const proceed = await askConfirm(
-              `🚨 DROP LIMIT ALERT: ${p.name} has already used all ${MAX_ALLOWED_DROPS} drops!\n\nClick OK to allow an extra drop (+20 pts), or Cancel to change their action.`
+              `🚨 DROP LIMIT ALERT: ${p.name} has already used all ${MAX_ALLOWED_DROPS} drops!\n\nClick OK to allow an extra drop (+${dropPoints(action)} pts), or Cancel to change their action.`
             );
             if (!proceed) return;
           }
         }
       }
+
+      // ---- Review step: lets you fix a mistake before anything is saved ----
+      const lines = activePlayers.map(p => {
+        const a = document.getElementById(`action-${p.id}`).value;
+        const v = Number(document.getElementById(`pts-${p.id}`).value);
+        if (a === "declare") return `🏆 ${p.name}: Round Winner (0)`;
+        if (isDropAction(a)) return `⤵ ${p.name}: Drop +${dropPoints(a)}`;
+        return `• ${p.name}: ${v} pts`;
+      });
+      const okToSave = await askConfirm(
+        `Check Round ${round} before saving:\n\n${lines.join("\n")}\n\nWrong something? Tap "Edit" and change the points.`,
+        "Confirm & Submit", "Edit"
+      );
+      if (!okToSave) return;
 
       const roundRecords = [];
       const timestampLabel = getFormattedDateTime();
@@ -609,10 +691,10 @@
         if (action === "declare") {
           pts = 0;
           actionLabel = "Round Winner (0 pts)";
-        } else if (action === "drop") {
-          pts = DROP_PENALTY;
+        } else if (isDropAction(action)) {
+          pts = dropPoints(action);
           p.drops += 1;
-          actionLabel = `Drop (${p.drops}/3)`;
+          actionLabel = action === "drop40" ? `Drop 40 (${p.drops}/3)` : `Drop (${p.drops}/3)`;
         } else {
           pts = Number(document.getElementById(`pts-${p.id}`).value);
           actionLabel = "Played";
@@ -663,6 +745,15 @@
       }
 
       const completedRound = round;
+      const roundWinner = activePlayers.find(
+        p => roundRecords.some(r => r.player === p.name && r.points === 0 && r.action.startsWith("Round Winner"))
+      );
+      let speech = roundWinner ? `${roundWinner.name} wins round ${completedRound}` : "";
+      if (gameOver) {
+        const champs = players.filter(p => p.isWinner).map(p => p.name).join(" and ");
+        if (champs) speech += `. ${champs} wins the game!`;
+      }
+      if (speech) announce(speech);
       round += 1;
 
       // Save on this device first (never lost), then try Google Sheets in the background
@@ -671,6 +762,169 @@
       render();
       updateLocalStatus();
       await flushOutbox();
+    }
+
+    /* ==================== EDIT A SUBMITTED ROUND ==================== */
+    let editingRound = null;
+    let editingRecs = [];
+
+    function actionTypeOf(rec) {
+      const a = String(rec.action || "");
+      if (a.startsWith("Round Winner")) return "declare";
+      if (a.startsWith("Drop 40")) return "drop40";
+      if (a.startsWith("Drop")) return "drop";
+      return "play";
+    }
+
+    function openEditRound(rn) {
+      clearAlert();
+      editingRecs = history.filter(r => Number(r.round) === rn);
+      if (!editingRecs.length) return;
+      editingRound = rn;
+      document.getElementById("editTitle").textContent = `✏️ Edit Round ${rn}`;
+      document.getElementById("editErr").style.display = "none";
+      document.getElementById("editBody").innerHTML = editingRecs.map((r, i) => {
+        const t = actionTypeOf(r);
+        const sel = v => (t === v ? "selected" : "");
+        return `
+          <div class="er-row">
+            <strong>${escHtml(r.player)}</strong>
+            <select id="er-act-${i}" onchange="editRoundActionChange(${i})">
+              <option value="play" ${sel("play")}>Played</option>
+              <option value="declare" ${sel("declare")}>Round Winner (0)</option>
+              <option value="drop" ${sel("drop")}>Drop (+20)</option>
+              <option value="drop40" ${sel("drop40")}>Middle Drop (+40)</option>
+            </select>
+            <input type="number" inputmode="numeric" id="er-pts-${i}" min="2" max="80"
+                   value="${Number(r.points) || 0}" ${t === "play" ? "" : "disabled"} />
+          </div>`;
+      }).join("");
+      document.getElementById("editModal").hidden = false;
+    }
+
+    function closeEditRound() {
+      document.getElementById("editModal").hidden = true;
+      editingRound = null;
+      editingRecs = [];
+    }
+
+    function editRoundActionChange(i) {
+      const a = document.getElementById(`er-act-${i}`).value;
+      const inp = document.getElementById(`er-pts-${i}`);
+      if (a === "play") { inp.disabled = false; if (Number(inp.value) < MIN_ROUND_POINTS) inp.value = ""; }
+      else { inp.disabled = true; inp.value = a === "declare" ? 0 : dropPoints(a); }
+    }
+
+    function editError(msg) {
+      const e = document.getElementById("editErr");
+      e.textContent = msg; e.style.display = "block";
+    }
+
+    function saveEditRound() {
+      const picks = editingRecs.map((r, i) => ({
+        rec: r,
+        type: document.getElementById(`er-act-${i}`).value,
+        val: Number(document.getElementById(`er-pts-${i}`).value)
+      }));
+      if (picks.filter(x => x.type === "declare").length !== 1) {
+        return editError("Each round needs exactly ONE Round Winner (0 pts).");
+      }
+      for (const x of picks) {
+        if (x.type === "play" && (isNaN(x.val) || x.val < MIN_ROUND_POINTS || x.val > MAX_ROUND_POINTS)) {
+          return editError(`${x.rec.player}: points must be between ${MIN_ROUND_POINTS} and ${MAX_ROUND_POINTS}.`);
+        }
+      }
+      picks.forEach(x => {
+        if (x.type === "declare") { x.rec.points = 0; x.rec.action = "Round Winner (0 pts)"; }
+        else if (x.type === "drop") { x.rec.points = DROP_PENALTY; x.rec.action = "Drop"; }
+        else if (x.type === "drop40") { x.rec.points = MIDDLE_DROP_PENALTY; x.rec.action = "Drop 40"; }
+        else { x.rec.points = x.val; x.rec.action = "Played"; }
+      });
+      closeEditRound();
+      recomputeGameFromHistory();
+      afterHistoryChanged();
+    }
+
+    // Rebuild every running total, drop count, OUT/winner status from the round history
+    function recomputeGameFromHistory() {
+      const sorted = history.slice().sort((a, b) => Number(a.round) - Number(b.round));
+      const stat = {};
+      players.forEach(p => { stat[p.name] = { total: 0, played: 0, drops: 0 }; });
+
+      sorted.forEach(r => {
+        const st = stat[r.player] || (stat[r.player] = { total: 0, played: 0, drops: 0 });
+        const t = actionTypeOf(r);
+        st.total += Number(r.points) || 0;
+        st.played += 1;
+        if (t === "drop" || t === "drop40") {
+          st.drops += 1;
+          r.action = (t === "drop40" ? "Drop 40" : "Drop") + ` (${st.drops}/3)`;
+        }
+        r.total = st.total;
+        r.status = st.total >= ELIMINATION_LIMIT ? "OUT (320+)" : "Active";
+      });
+
+      players.forEach(p => {
+        const st = stat[p.name];
+        p.total = st.total; p.roundsPlayed = st.played; p.drops = st.drops;
+        p.isOut = st.total >= ELIMINATION_LIMIT;
+        p.isWinner = false;
+      });
+
+      gameOver = false;
+      winnerText = "";
+      if (sorted.length) {
+        const lastRound = Number(sorted[sorted.length - 1].round);
+        const lastRecs = history.filter(r => Number(r.round) === lastRound);
+        const remaining = players.filter(p => !p.isOut);
+        if (remaining.length === 1) {
+          const champ = remaining[0];
+          champ.isWinner = true; gameOver = true;
+          const rec = lastRecs.find(r => r.player === champ.name);
+          if (rec) rec.status = "FINAL GAME WINNER";
+          winnerText = `🏆 GAME OVER after ${lastRound} Rounds! ${champ.name} wins with ${champ.total} points!`;
+        } else if (remaining.length === 0) {
+          const inRound = players.filter(p => lastRecs.some(r => r.player === p.name));
+          const lowest = Math.min(...inRound.map(p => p.total));
+          const winners = inRound.filter(p => p.total === lowest);
+          winners.forEach(w => {
+            w.isWinner = true; w.isOut = false;
+            const rec = lastRecs.find(r => r.player === w.name);
+            if (rec) rec.status = "FINAL GAME WINNER (Lowest Score)";
+          });
+          gameOver = true;
+          winnerText = `🏆 GAME OVER after ${lastRound} Rounds! ${winners.map(w => w.name).join(" & ")} wins with the lowest score (${lowest} pts)!`;
+        }
+      }
+      const banner = document.getElementById("winnerBanner");
+      if (gameOver && winnerText) showWinnerBanner(winnerText);
+      else banner.style.display = "none";
+    }
+
+    function afterHistoryChanged() {
+      // 1) local archive copy
+      const rows = history.map(r => recordToRow(currentGameId, r));
+      cachedSheetRows = mergeRows(storeGet(LS.archive, []), rows);
+      storeSet(LS.archive, cachedSheetRows);
+
+      // 2) queue ONE full rewrite of this match for Google Sheets (replaces any older pending items for it)
+      const byRound = new Map();
+      history.forEach(r => {
+        if (!byRound.has(r.round)) byRound.set(r.round, []);
+        byRound.get(r.round).push(JSON.parse(JSON.stringify(r)));
+      });
+      const rounds = Array.from(byRound.entries())
+        .sort((a, b) => Number(a[0]) - Number(b[0]))
+        .map(([round, records]) => ({ round, records }));
+      let outbox = storeGet(LS.outbox, []).filter(e => !(e.gameId === currentGameId && e.type !== "delete"));
+      outbox.push({ id: `${currentGameId}#replace#${Date.now()}`, type: "replace", gameId: currentGameId, rounds, queuedAt: Date.now() });
+      storeSet(LS.outbox, outbox);
+
+      saveLiveState();
+      render();
+      try { refreshArchiveKeepingFilters(); } catch (e) {}
+      updateLocalStatus();
+      flushOutbox();
     }
 
     /* ==================== BACKGROUND SYNC (outbox -> Google Sheets) ==================== */
@@ -724,7 +978,10 @@
         while (outbox.length) {
           const entry = outbox[0];
           const isDelete = entry.type === "delete";
-          setSync(isDelete ? "Google Sheet: Deleting match from sheet..." : `Google Sheet: Syncing Round ${entry.round}...`);
+          const isReplace = entry.type === "replace";
+          setSync(isDelete ? "Google Sheet: Deleting match from sheet..."
+            : isReplace ? "Google Sheet: Saving corrected scores..."
+            : `Google Sheet: Syncing Round ${entry.round}...`);
           try {
             await fetchWithTimeout(GOOGLE_SCRIPT_URL, {
               method: "POST",
@@ -732,7 +989,9 @@
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify(isDelete
                 ? { action: "delete", gameId: entry.gameId }
-                : { gameId: entry.gameId, records: entry.records })
+                : isReplace
+                  ? { action: "replace", gameId: entry.gameId, rounds: entry.rounds }
+                  : { gameId: entry.gameId, records: entry.records })
             });
           } catch (err) {
             failed = true;
@@ -990,7 +1249,7 @@
       return String(v).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
     }
 
-    function buildScoreSheet(rows, orderedNames) {
+    function buildScoreSheet(rows, orderedNames, editable) {
       const sorted = rows.slice().sort((a, b) => Number(a.round) - Number(b.round));
       const names = (orderedNames || []).slice();
       sorted.forEach(r => { if (!names.includes(r.player)) names.push(r.player); });
@@ -1014,15 +1273,19 @@
           const pts = Number(r.points) || 0;
           const act = String(r.action || "").toLowerCase();
           const st = String(r.status || "");
-          let pCls = "pts", pTxt = `+${pts}`;
+          let pCls = "pts" + (editable ? " editable" : ""), pTxt = `+${pts}`;
           if (act.startsWith("round winner")) { pCls += " win"; pTxt = "🏆 0"; }
           else if (act.startsWith("drop")) { pCls += " drop"; pTxt = `D +${pts}`; }
           let tCls = "tot";
           if (st.includes("FINAL GAME WINNER")) tCls += " champ";
           else if (st.includes("OUT")) tCls += " out";
-          return `<td class="${pCls}">${pTxt}</td><td class="${tCls}">${r.total}</td>`;
+          const tap = editable ? ` data-round="${rn}" onclick="openEditRound(Number(this.dataset.round))" title="Tap to correct this round"` : "";
+          return `<td class="${pCls}"${tap}>${pTxt}</td><td class="${tCls}">${r.total}</td>`;
         }).join("");
-        return `<tr><th class="rnd">Round ${rn}</th>${cells}</tr>`;
+        const rh = editable
+          ? `<th class="rnd editable" data-round="${rn}" onclick="openEditRound(Number(this.dataset.round))" title="Tap to correct this round">Round ${rn} ✏️</th>`
+          : `<th class="rnd">Round ${rn}</th>`;
+        return `<tr>${rh}${cells}</tr>`;
       }).join("");
 
       const foot = names.map(n => {
@@ -1046,7 +1309,7 @@
             <tfoot><tr><th class="rnd">Total</th>${foot}</tr></tfoot>
           </table>
         </div>
-        <p class="score-legend">Pts = points this round · Total = running total (previous total + this round) · 🏆 0 = round winner · D = drop · red = out (320+) · swipe sideways for more players</p>
+        <p class="score-legend">Pts = points this round · Total = running total (previous total + this round) · 🏆 0 = round winner · D = drop · red = out (320+) · swipe sideways for more players${editable ? " · ✏️ tap a round or any Pts cell to correct it" : ""}</p>
       `;
     }
 
@@ -1081,6 +1344,12 @@
       });
 
       const tbody = document.getElementById("playerTable");
+      // remember what was typed/selected so re-rendering never wipes entries
+      const keep = {};
+      players.forEach(p => {
+        const a = document.getElementById(`action-${p.id}`), v = document.getElementById(`pts-${p.id}`);
+        if (a && v) keep[p.id] = { a: a.value, v: v.value };
+      });
       tbody.innerHTML = sortedPlayers.map(p => {
         let statusBadge = '<span class="badge badge-active">ACTIVE</span>';
         if (p.isWinner) {
@@ -1108,6 +1377,7 @@
                   <option value="play">Play Round (2–80)</option>
                   <option value="declare">Round Winner / Declare (0 pts)</option>
                   <option value="drop">Drop (+20 pts)</option>
+                  <option value="drop40">Middle Drop (+40 pts)</option>
                 </select>
               `}
             </td>
@@ -1120,13 +1390,22 @@
         `;
       }).join("");
 
+      players.forEach(p => {
+        const k = keep[p.id];
+        if (!k) return;
+        const a = document.getElementById(`action-${p.id}`), v = document.getElementById(`pts-${p.id}`);
+        if (!a || !v) return;
+        a.value = k.a; v.value = k.v;
+        v.disabled = (k.a === "declare" || isDropAction(k.a));
+      });
+
       const container = document.getElementById("roundTablesContainer");
       if (history.length === 0) {
         container.innerHTML = '<p class="empty">No rounds played yet.</p>';
         return;
       }
 
-      container.innerHTML = buildScoreSheet(history, players.map(p => p.name));
+      container.innerHTML = buildScoreSheet(history, players.map(p => p.name), true);
     }
 
     window.addEventListener("DOMContentLoaded", () => {
