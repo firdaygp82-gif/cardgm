@@ -368,17 +368,72 @@
     function isDropAction(a) { return a === "drop" || a === "drop40"; }
     function dropPoints(a) { return a === "drop40" ? MIDDLE_DROP_PENALTY : DROP_PENALTY; }
 
-    /* ==================== SOUND: announce the round winner ==================== */
+    /* ==================== SOUND: announce the round winner ====================
+   Works in Chrome AND in Android WebView apps (AppsGeyser etc.):
+   - chime  = a generated WAV played through a normal <audio> element (WebAudio is unreliable in WebViews)
+   - speech = browser speechSynthesis when it really has voices, otherwise an online text-to-speech
+              fallback played through the same unlocked <audio> element                              */
     let audioCtx = null;
+    let audioUnlocked = false;
+    let chimeUrl = null;
+    const sfx = new Audio();            // one element, unlocked once by a tap, then reused for everything
+    sfx.preload = "auto";
+    let speakQueue = [], speaking = false, speakToken = 0;
+
+    function makeChimeWav() {
+      const sr = 22050, notes = [523.25, 659.25, 783.99], step = 0.14, dur = 0.14 * 2 + 0.45;
+      const n = Math.floor(sr * dur), pcm = new Int16Array(n);
+      notes.forEach((f, k) => {
+        const t0 = k * step;
+        for (let i = Math.floor(t0 * sr); i < Math.min(n, Math.floor((t0 + 0.4) * sr)); i++) {
+          const t = i / sr - t0;
+          const env = Math.min(1, t / 0.02) * Math.exp(-t * 7);
+          const tri = (2 / Math.PI) * Math.asin(Math.sin(2 * Math.PI * f * t));
+          pcm[i] += Math.round(tri * env * 0.35 * 32767);
+        }
+      });
+      const buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+      const w = (o, str) => { for (let i = 0; i < str.length; i++) v.setUint8(o + i, str.charCodeAt(i)); };
+      w(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); w(8, "WAVE"); w(12, "fmt ");
+      v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+      v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+      w(36, "data"); v.setUint32(40, n * 2, true);
+      for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, pcm[i], true);
+      return URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
+    }
+
     function unlockAudio() {
       try {
+        if (!audioUnlocked) {
+          // Must run inside a tap: a muted play() "blesses" the element so later (async) plays are allowed
+          sfx.muted = true;
+          sfx.src = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAIlYAAESsAAACABAAZGF0YQAAAAA=";
+          const pr = sfx.play();
+          if (pr && pr.then) pr.then(() => { sfx.pause(); sfx.muted = false; audioUnlocked = true; }).catch(() => { sfx.muted = false; });
+          else { sfx.muted = false; audioUnlocked = true; }
+        }
         const AC = window.AudioContext || window.webkitAudioContext;
         if (AC && !audioCtx) audioCtx = new AC();
         if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
         if (window.speechSynthesis) { window.speechSynthesis.getVoices(); }
+        if (!chimeUrl) chimeUrl = makeChimeWav();
       } catch (e) {}
     }
+    // unlock on the very first touch anywhere in the app
+    ["touchstart", "pointerdown", "click", "keydown"].forEach(ev =>
+      document.addEventListener(ev, function once() { unlockAudio(); if (audioUnlocked) document.removeEventListener(ev, once, true); }, true));
+
     function playChime() {
+      try {
+        if (!chimeUrl) chimeUrl = makeChimeWav();
+        sfx.onended = null; sfx.onerror = null;
+        sfx.muted = false; sfx.volume = 1;
+        sfx.src = chimeUrl;
+        const pr = sfx.play();
+        if (pr && pr.catch) pr.catch(() => playChimeWebAudio());
+      } catch (e) { playChimeWebAudio(); }
+    }
+    function playChimeWebAudio() {
       try {
         if (!audioCtx) return;
         const t0 = audioCtx.currentTime;
@@ -393,17 +448,54 @@
         });
       } catch (e) {}
     }
+
+    function nativeSpeechWorks() {
+      try { return !!(window.speechSynthesis && window.SpeechSynthesisUtterance && window.speechSynthesis.getVoices().length > 0); }
+      catch (e) { return false; }
+    }
+    // Split text into <=180 char pieces (online TTS limit), breaking at sentence ends
+    function chunkText(t) {
+      const parts = t.match(/[^.!?]+[.!?]*/g) || [t], out = [];
+      let cur = "";
+      parts.forEach(p => {
+        if ((cur + p).length > 180) { if (cur) out.push(cur.trim()); cur = p; } else cur += p;
+      });
+      if (cur.trim()) out.push(cur.trim());
+      return out;
+    }
+    function speakNext(token) {
+      if (token !== speakToken) return;
+      const piece = speakQueue.shift();
+      if (!piece) { speaking = false; return; }
+      speaking = true;
+      sfx.muted = false; sfx.volume = 1;
+      sfx.onended = () => speakNext(token);
+      sfx.onerror = () => speakNext(token);
+      sfx.src = "https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=en&q=" + encodeURIComponent(piece);
+      const pr = sfx.play();
+      if (pr && pr.catch) pr.catch(() => speakNext(token));
+    }
+    function speakOnline(text) {
+      speakToken++;
+      speakQueue = chunkText(text);
+      speakNext(speakToken);
+    }
+
     function announce(text) {
       if (!SOUND_ENABLED) return;
       playChime();
-      try {
-        if (window.speechSynthesis) {
-          window.speechSynthesis.cancel();
-          const u = new SpeechSynthesisUtterance(text);
-          u.rate = 0.95; u.volume = 1;
-          setTimeout(() => window.speechSynthesis.speak(u), 450);  // after the chime
-        }
-      } catch (e) {}
+      setTimeout(() => {
+        try {
+          if (nativeSpeechWorks()) {
+            window.speechSynthesis.cancel();
+            const u = new SpeechSynthesisUtterance(text);
+            u.rate = 0.95; u.volume = 1; u.lang = "en-US";
+            window.speechSynthesis.speak(u);
+          } else {
+            speakOnline(text);   // Android WebView has no built-in voices -> online voice (needs internet)
+          }
+        } catch (e) { try { speakOnline(text); } catch (e2) {} }
+      }, 900);   // after the chime
     }
 
     let currentGameId = generateGameId();
