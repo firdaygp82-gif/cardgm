@@ -39,6 +39,12 @@
     h3 { font-size: 16px; margin: 0 0 8px; }
     .rules { font-size: 13px; color: var(--muted); line-height: 1.55; margin: 0 0 12px; }
 
+    .starter-bar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 10px 0 14px; }
+    .starter-bar label { font-weight: 700; }
+    .starter-bar select { min-width: 150px; }
+    .starter-say { background: #f59e0b; color: #1f2937; font-weight: 700; }
+    .starter-mark { color: #d97706; font-weight: 800; }
+    table.score td.pts .starter-mark { margin-right: 2px; }
     .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
     input, select, button {
       padding: 12px 14px; border-radius: 8px; border: 1px solid #cbd5e1;
@@ -243,6 +249,12 @@
           Rules: <strong>Round Winner (Declare) = 0 pts</strong> | Play = <strong>2–80 pts</strong> | Drop = <strong>20 pts</strong> | Middle Drop = <strong>40 pts</strong> (Max 3 continuous drops – playing a round resets the count) | Discontinue = player leaves the game | Out at <strong>320+ pts</strong> | Last player below 320 wins.
         </p>
 
+        <div class="starter-bar">
+          <label for="starterSelect">▶ Round starts from:</label>
+          <select id="starterSelect" onchange="setStarter(this.value)"></select>
+          <button type="button" id="starterSayBtn" class="starter-say" onclick="announceAllScores()">🔊 Read all players' points</button>
+        </div>
+
         <table class="stack">
           <thead>
             <tr>
@@ -401,6 +413,7 @@
     let gameOver = false;
     let cachedSheetRows = [];
     let winnerText = "";
+    let starterId = null;   // player who starts the current round (marked with *)
 
     /* ==================== LOCAL STORE (works with no connection) ==================== */
     // Everything is written to this device FIRST. Google Sheets is a background sync.
@@ -444,7 +457,7 @@
 
     // --- current (live) game: survives refresh, app close, and no signal ---
     function saveLiveState() {
-      storeSet(LS.live, { currentGameId, round, players, history, gameOver, winnerText });
+      storeSet(LS.live, { currentGameId, round, players, history, gameOver, winnerText, starterId });
     }
     function restoreLiveState() {
       const st = storeGet(LS.live, null);
@@ -455,6 +468,7 @@
       history = st.history;
       gameOver = !!st.gameOver;
       winnerText = st.winnerText || "";
+      starterId = st.starterId == null ? null : st.starterId;
       if (gameOver && winnerText) showWinnerBanner(winnerText);
     }
 
@@ -473,7 +487,8 @@
         action: rec.action,
         points: rec.points,
         total: rec.total,
-        status: rec.status
+        status: rec.status,
+        starter: !!rec.starter
       };
     }
 
@@ -481,7 +496,12 @@
     function mergeRows(base, incoming) {
       const map = new Map();
       const dead = new Set(storeGet(LS.deleted, []));   // matches the user deleted: never bring them back
-      [...base, ...incoming].forEach(r => { if (r && !dead.has(r.gameId)) map.set(rowKey(r), r); });
+      [...base, ...incoming].forEach(r => {
+        if (!r || dead.has(r.gameId)) return;
+        const old = map.get(rowKey(r));
+        if (old && old.starter && !r.starter) r.starter = true;   // sheet rows don't carry the * mark: keep the local one
+        map.set(rowKey(r), r);
+      });
       return Array.from(map.values()).sort((a, b) => {
         const ga = String(a.gameId || ""), gb = String(b.gameId || "");
         if (ga !== gb) return ga < gb ? -1 : 1;
@@ -596,6 +616,57 @@
       render();
     }
 
+    /* ==================== ROUND STARTER (* mark + announce) ==================== */
+    function activeList() { return players.filter(p => !p.isOut && !p.quit); }
+    function ensureStarter() {
+      const act = activeList();
+      if (!act.length || gameOver) { starterId = null; return null; }
+      if (!act.some(p => p.id === starterId)) starterId = act[0].id;
+      return act.find(p => p.id === starterId);
+    }
+    function nextStarterAfter(prevId) {
+      const n = players.length;
+      let i = players.findIndex(p => p.id === prevId);
+      for (let k = 1; k <= n; k++) {
+        const p = players[(i + k + n) % n];
+        if (p && !p.isOut && !p.quit) return p.id;
+      }
+      return null;
+    }
+    function setStarter(val) {
+      const p = players.find(x => String(x.id) === String(val));
+      if (!p) return;
+      starterId = p.id;
+      saveLiveState();
+      render();
+    }
+    function starterSentence(p) {
+      return `Round ${round} starts from ${p.name}. Current total ${p.total} points.`;
+    }
+    // Speaks every active player's name with their current total (lowest score first, same as the table)
+    function allScoresSentence() {
+      const act = activeList().sort((a, b) => a.total - b.total);
+      if (!act.length) return "";
+      const parts = act.map(p => `${p.name}, ${p.total} points`);
+      const st = ensureStarter();
+      return `Round ${round}. ` + (st ? `${st.name} starts. ` : "") + parts.join(". ") + ".";
+    }
+    function announceAllScores() {
+      unlockAudio();
+      const text = allScoresSentence();
+      if (text) announce(text);
+    }
+    function renderStarter() {
+      const sel = document.getElementById("starterSelect");
+      const btn = document.getElementById("starterSayBtn");
+      if (!sel || !btn) return;
+      const cur = ensureStarter();
+      sel.innerHTML = activeList().map(p =>
+        `<option value="${p.id}" ${cur && p.id === cur.id ? "selected" : ""}>${escHtml(p.name)}</option>`).join("");
+      sel.disabled = !cur;
+      btn.disabled = !cur;
+    }
+
     function handleActionChange(playerId) {
       const action = document.getElementById(`action-${playerId}`).value;
       const ptsInput = document.getElementById(`pts-${playerId}`);
@@ -690,6 +761,7 @@
       );
       if (!okToSave) return;
 
+      const roundStarterId = ensureStarter() ? starterId : null;
       const roundRecords = [];
       const timestampLabel = getFormattedDateTime();
 
@@ -731,7 +803,8 @@
           action: actionLabel,
           points: pts,
           total: p.total,
-          status: p.quit ? "DISCONTINUED" : (p.isOut ? "OUT (320+)" : "Active")
+          status: p.quit ? "DISCONTINUED" : (p.isOut ? "OUT (320+)" : "Active"),
+          starter: p.id === roundStarterId
         };
 
         history.push(record);
@@ -772,8 +845,12 @@
         const champs = players.filter(p => p.isWinner).map(p => p.name).join(" and ");
         if (champs) speech += `. ${champs} wins the game!`;
       }
-      if (speech) announce(speech);
       round += 1;
+      // next round starts from the next active player (can be changed in the dropdown)
+      starterId = gameOver ? null : nextStarterAfter(roundStarterId);
+      const nextStarter = ensureStarter();
+      if (nextStarter) speech += `${speech ? ". " : ""}Round ${round} starts from ${nextStarter.name}.`;   // no points here: points are read only by the button
+      if (speech) announce(speech);
 
       // Reset every player's inputs for the next round (back to "Play Round", points empty)
       players.forEach(p => {
@@ -1322,6 +1399,7 @@
           else if (st.includes("DISCONTINUED")) tCls += " quit";
           else if (st.includes("OUT")) tCls += " out";
           const tap = editable ? ` data-round="${rn}" onclick="openEditRound(Number(this.dataset.round))" title="Tap to correct this round"` : "";
+          if (r.starter) pTxt = `<span class="starter-mark" title="Started this round">*</span>${pTxt}`;
           return `<td class="${pCls}"${tap}>${pTxt}</td><td class="${tCls}">${r.total}</td>`;
         }).join("");
         const rh = editable
@@ -1352,7 +1430,7 @@
             <tfoot><tr><th class="rnd">Total</th>${foot}</tr></tfoot>
           </table>
         </div>
-        <p class="score-legend">Pts = points this round · Total = running total (previous total + this round) · 🏆 0 = round winner · D = drop · 🚪 = discontinued · red = out (320+) · swipe sideways for more players${editable ? " · ✏️ tap a round or any Pts cell to correct it" : ""}</p>
+        <p class="score-legend">Pts = points this round · Total = running total (previous total + this round) · * = player who started that round · 🏆 0 = round winner · D = drop · 🚪 = discontinued · red = out (320+) · swipe sideways for more players${editable ? " · ✏️ tap a round or any Pts cell to correct it" : ""}</p>
       `;
     }
 
@@ -1366,6 +1444,7 @@
       history = [];
       gameOver = false;
       winnerText = "";
+      starterId = null;
       clearAlert();
       document.getElementById("winnerBanner").style.display = "none";
       saveLiveState();
@@ -1379,6 +1458,7 @@
         : `Round ${round}`;
       document.getElementById("submitRoundBtn").disabled = gameOver;
       document.getElementById("addPlayerBtn").disabled = gameOver;
+      renderStarter();
 
       const sortedPlayers = [...players].sort((a, b) => {
         if (a.isWinner !== b.isWinner) return a.isWinner ? -1 : 1;
@@ -1408,7 +1488,7 @@
 
         return `
           <tr>
-            <td class="name"><strong>${p.name}</strong></td>
+            <td class="name"><strong>${p.id === starterId && !disableInputs ? '<span class="starter-mark" title="Starts this round">*</span> ' : ''}${p.name}</strong></td>
             <td data-label="Total Points"><strong>${p.total}</strong> / 320</td>
             <td data-label="Rounds Played">${p.roundsPlayed}</td>
             <td data-label="Continuous Drops">
