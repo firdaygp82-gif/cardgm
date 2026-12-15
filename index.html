@@ -240,7 +240,7 @@
       <div class="card">
         <h2><span id="roundHeader">Round 1</span> — Enter Round Scores</h2>
         <p class="rules">
-          Rules: <strong>Round Winner (Declare) = 0 pts</strong> | Play = <strong>2–80 pts</strong> | Drop = <strong>20 pts</strong> | Middle Drop = <strong>40 pts</strong> (Max 3 drops) | Discontinue = player leaves the game | Out at <strong>320+ pts</strong> | Last player below 320 wins.
+          Rules: <strong>Round Winner (Declare) = 0 pts</strong> | Play = <strong>2–80 pts</strong> | Drop = <strong>20 pts</strong> | Middle Drop = <strong>40 pts</strong> (Max 3 continuous drops – playing a round resets the count) | Discontinue = player leaves the game | Out at <strong>320+ pts</strong> | Last player below 320 wins.
         </p>
 
         <table class="stack">
@@ -249,7 +249,7 @@
               <th>Player</th>
               <th>Total Points</th>
               <th>Rounds Played</th>
-              <th>Drops Used</th>
+              <th>Continuous Drops</th>
               <th>Status</th>
               <th>Round Action</th>
               <th>Points</th>
@@ -707,12 +707,15 @@
           actionLabel = "Discontinued";
         } else if (isDropAction(action)) {
           pts = dropPoints(action);
-          p.drops += 1;
+          p.drops += 1;   // consecutive drops
           actionLabel = action === "drop40" ? `Drop 40 (${p.drops}/3)` : `Drop (${p.drops}/3)`;
         } else {
           pts = Number(document.getElementById(`pts-${p.id}`).value);
           actionLabel = "Played";
         }
+
+        // A non-drop round (played / declared) breaks the drop streak: counter restarts from 0
+        if (!isDropAction(action)) p.drops = 0;
 
         p.total += pts;
         if (!p.quit) p.roundsPlayed += 1;
@@ -771,6 +774,13 @@
       }
       if (speech) announce(speech);
       round += 1;
+
+      // Reset every player's inputs for the next round (back to "Play Round", points empty)
+      players.forEach(p => {
+        const a = document.getElementById(`action-${p.id}`), v = document.getElementById(`pts-${p.id}`);
+        if (a) a.value = "play";
+        if (v) { v.value = ""; v.disabled = false; }
+      });
 
       // Save on this device first (never lost), then try Google Sheets in the background
       saveRoundLocally(currentGameId, roundRecords, completedRound);
@@ -881,7 +891,9 @@
         if (t === "quit") { r.points = 0; r.action = "Discontinued"; }
         st.total += Number(r.points) || 0;
         if (t !== "quit") st.played += 1;
-        if (t === "drop" || t === "drop40") {
+        if (t !== "drop" && t !== "drop40") {
+          st.drops = 0;   // streak broken by a played/declared round
+        } else {
           st.drops += 1;
           r.action = (t === "drop40" ? "Drop 40" : "Drop") + ` (${st.drops}/3)`;
         }
@@ -1399,7 +1411,7 @@
             <td class="name"><strong>${p.name}</strong></td>
             <td data-label="Total Points"><strong>${p.total}</strong> / 320</td>
             <td data-label="Rounds Played">${p.roundsPlayed}</td>
-            <td data-label="Drops Used">
+            <td data-label="Continuous Drops">
               <span class="badge ${p.drops >= 3 ? 'badge-warn' : ''}">
                 ${p.drops} / 3
               </span>
